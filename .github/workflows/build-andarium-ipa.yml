@@ -1,65 +1,49 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 name: Build Andarium Unsigned IPA
-
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
-
+    paths-ignore:
+      - 'sideload/source.json'
+permissions:
+  contents: write
+env:
+  # The accepted Android artifacts, taken from the upstream release that the
+  # repository's own descriptors select:
+  # kernel/mainline-6.18/artifacts/accepted-android-4k.env names the kernel
+  # bundle, android/lineage-24/metadata/accepted-release.env names the release
+  # and android/lineage-24/metadata/accepted-aot.env names its AOT artifact.
+  UPSTREAM_RELEASE: andarium-1.2
+  ANDROID_KERNEL_BUNDLE: android-6.18-arm64-4k-order3-fix-d1
+  ANDROID_RELEASE: lineage24-mainline6.18-4k-20261201-los24-r33
 jobs:
   build-ipa:
     runs-on: macos-latest
-    timeout-minutes: 90
-
+    timeout-minutes: 240
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Select Xcode
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)/Contents/Developer"
           xcodebuild -version
-
       - name: Install build tools
         run: |
           brew install cmake ninja meson pkg-config autoconf automake libtool bison flex
           python3 -m pip install --break-system-packages mako packaging pyyaml
-
-      - name: Prepare and build iOS network dependencies
+      - name: Download the accepted Android artifacts
         run: |
-          ./dependencies/prepare.sh --product ios-network
-          ./dependencies/build-ios-network.sh --platform ios
-
-      - name: Prepare and build Apple GPU dependencies (iOS)
-        run: |
-          ./dependencies/prepare.sh --product apple-gpu-vulkan-experiment
-          ./dependencies/build-apple-gpu.sh --platform ios
-
-      - name: Package iOS frameworks (Android runtime)
-        run: |
-          ./Kernarium/scripts/package-ios-frameworks.sh --sdk device --runtimes android
-
-      - name: Build unsigned Andarium IPA
-        run: |
-          xcodebuild build \
-            -project Andarium/Andarium.xcodeproj \
-            -scheme Andarium \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath .build/DerivedData \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            FEEDBACK_ADDRESS=""
-
-          APP_PATH=$(find .build/DerivedData/Build/Products/Release-iphoneos -name "Andarium.app" -maxdepth 2 | head -n 1)
-          mkdir -p .build/ipa/Payload
-          cp -R "$APP_PATH" .build/ipa/Payload/
-          cd .build/ipa
-          zip -qry ../../Andarium-unsigned.ipa Payload
-
-      - name: Upload unsigned IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Andarium-unsigned-ipa
-          path: Andarium-unsigned.ipa
+          set -euo pipefail
+          BASE="https://github.com/imxieyi/Kernarium/releases/download/${UPSTREAM_RELEASE}"
+          mkdir -p .build/kernel/artifacts .build/dl/release .build/dl/aot
+          curl -fL --retry 3 --retry-delay 5 -o .build/dl/kernel.tar.gz \
+            "$BASE/${ANDROID_KERNEL_BUNDLE}.tar.gz"
+          tar -xzf .build/dl/kernel.tar.gz -C .build/kernel/artifacts
+          curl -fL --retry 3 --retry-delay 5 -o .build/dl/release.tar.gz \
+            "$BASE/${ANDROID_RELEASE}.tar.gz"
+          tar -xzf .build/dl/release.tar.gz -C .build/dl/release
+          curl -fL --retry 3 --retry-delay 5 -o .build/dl/aot.tar.gz \
+            "$BASE/${ANDROID_RELEASE}-aot.tar.gz"
+          tar -xzf .build/dl/aot.tar.gz -C .build/dl/aot
+      - name: Install the accepted Android release and its AOT artifact
